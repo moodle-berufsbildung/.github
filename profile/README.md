@@ -14,4 +14,4 @@ Entwickelt mit Fokus auf die MEM-Berufe und die Berufsreform FUTUREMEM.
 
 **Installationsreihenfolge:** zuerst `local_berufsbildung`, danach die übrigen in beliebiger Reihenfolge. Die aufsetzenden Plugins kennen einander nicht direkt; sie tauschen Nachweise über den Collector von `local_berufsbildung` aus und greifen nie auf fremde Tabellen zu. Jedes Plugin funktioniert auch ohne die anderen aufsetzenden.
 
-Einige Repositories sind nicht öffentlich. Installation, Konfiguration und Architektur stehen im README des jeweiligen Plugins.
+Installation, Konfiguration und Architektur stehen im README des jeweiligen Plugins.
