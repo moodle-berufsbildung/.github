@@ -2,6 +2,8 @@
 
 Moodle-Plugins für die **betriebliche Berufsbildung** in der Schweiz: Zuständigkeiten und Ausbildungsstand, Versetzungsplan, Lerndokumentation nach Art. 12 BiVo, Bildungsberichte nach SDBB, üK-Kompetenznachweise und ein Dashboard für Lernende und Berufsbildner/innen. Für Moodle 5.3 LTS.
 
+Entwickelt mit Fokus auf die MEM-Berufe und die Berufsreform FUTUREMEM.
+
 | Plugin | Zweck | Setzt voraus |
 |---|---|---|
 | [`local_berufsbildung`](https://github.com/moodle-berufsbildung/moodle-local_berufsbildung) | Basis: Zuordnung Berufsbildner/in ↔ Lernende, Ausbildungsstand, Versetzungsplan, Nachweis-Collector, gemeinsame PDF-Gestaltung | – |
