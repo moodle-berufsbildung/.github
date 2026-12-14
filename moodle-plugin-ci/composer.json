@@ -1,0 +1,6 @@
+{
+    "description": "Version von moodle-plugin-ci fuer die gemeinsame CI (.github/workflows/moodle-plugin.yml). Fest auf eine Version, Dependabot fuehrt sie nach.",
+    "require": {
+        "moodlehq/moodle-plugin-ci": "4.5.13"
+    }
+}
