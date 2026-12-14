@@ -1,0 +1,24 @@
+# Meldet neue Versionen der GitHub Actions im gemeinsamen Workflow und von
+# moodle-plugin-ci, gesammelt in einem Pull Request pro Monat und Bereich.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: CI
+
+  # moodle-plugin-ci ist in moodle-plugin-ci/composer.json fest auf eine
+  # Version gesetzt; "increase" hebt diese Angabe an.
+  - package-ecosystem: composer
+    directory: /moodle-plugin-ci
+    versioning-strategy: increase
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: CI

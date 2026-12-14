@@ -1,0 +1,295 @@
+name: Moodle-Plugin
+
+# Gemeinsame CI aller Plugins der Sammlung Berufsbildung. Jedes Plugin ruft
+# diesen Workflow aus seinem eigenen .github/workflows/ci.yml auf:
+#
+#   jobs:
+#     ci:
+#       uses: moodle-berufsbildung/.github/.github/workflows/moodle-plugin.yml@main
+#       permissions:
+#         contents: write
+#       with:
+#         requires-berufsbildung: true
+#
+# Komponente, Verzeichnis und ZIP-Name stehen nicht im Aufruf: Der Workflow
+# liest sie aus $plugin->component in version.php.
+#
+# Geprueft wird gegen Moodle 5.3 ($plugin->supported = [503, 503]) mit PHP 8.4
+# und MariaDB 11.4 wie im Produktivsystem. Alle Pruefungen laufen auch dann,
+# wenn eine fruehere scheitert, damit ein Lauf alle Befunde auf einmal zeigt.
+
+on:
+  workflow_call:
+    inputs:
+      requires-berufsbildung:
+        description: 'local_berufsbildung (Stand main) vor der Installation hinzufuegen.'
+        type: boolean
+        default: false
+      release:
+        description: 'Nach gruener CI auf main ein GitHub-Release mit dem ZIP veroeffentlichen.'
+        type: boolean
+        default: true
+
+jobs:
+  test:
+    name: PHP 8.4, Moodle 5.3, MariaDB 11.4
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+
+    services:
+      # Moodle 5.3 verlangt mindestens MariaDB 11.4, wie im Produktivsystem.
+      # Ab MariaDB 11 fehlt mysqladmin im Image, der Healthcheck laeuft
+      # deshalb ueber healthcheck.sh.
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MYSQL_USER: 'root'
+          MYSQL_ALLOW_EMPTY_PASSWORD: "true"
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval 10s --health-timeout 5s --health-retries 3
+
+    steps:
+      - name: Plugin auschecken
+        uses: actions/checkout@v7
+        with:
+          path: plugin
+
+      - name: Komponente aus version.php lesen
+        id: plugin
+        run: |
+          set -euo pipefail
+          komponente=$(sed -n "s/^\$plugin->component *= *'\(.*\)';.*/\1/p" plugin/version.php)
+          typ=${komponente%%_*}
+          name=${komponente#*_}
+          case "$typ" in
+            local) verzeichnis="local/$name" ;;
+            block) verzeichnis="blocks/$name" ;;
+            *) echo "::error::Unbekannter Plugin-Typ in '$komponente'."; exit 1 ;;
+          esac
+          echo "Komponente $komponente in public/$verzeichnis"
+          echo "verzeichnis=$verzeichnis" >> "$GITHUB_OUTPUT"
+
+      # Die API-Version folgt dem gepflegten Entwicklungszweig statt einem
+      # still veraltenden Commit-Pin. Das Repository ist oeffentlich.
+      - name: local_berufsbildung auschecken
+        if: inputs.requires-berufsbildung
+        uses: actions/checkout@v7
+        with:
+          repository: moodle-berufsbildung/moodle-local_berufsbildung
+          ref: main
+          path: dependencies/berufsbildung
+          persist-credentials: false
+
+      # Die Version von moodle-plugin-ci steht in moodle-plugin-ci/composer.json
+      # dieses Repositorys; Dependabot fuehrt sie dort nach.
+      - name: Version von moodle-plugin-ci holen
+        uses: actions/checkout@v7
+        with:
+          repository: moodle-berufsbildung/.github
+          ref: main
+          path: sammlung
+          sparse-checkout: moodle-plugin-ci
+          persist-credentials: false
+
+      - name: PHP einrichten
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pgsql, mysqli, zip, gd, xmlrpc, soap, intl, mbstring, xml
+          # JIT aus wie im Standard von PHP 8.4 (setup-php schaltet ihn ein).
+          # Mit JIT erzeugt TCPDF unter PHP 8.4 im Webserver kaputte
+          # QR-Codes (Warnung in qrcode.php).
+          ini-values: max_input_vars=5000, opcache.jit=disable
+          coverage: none
+
+      - name: moodle-plugin-ci beziehen
+        run: |
+          set -euo pipefail
+          version=$(jq -r '.require["moodlehq/moodle-plugin-ci"]' sammlung/moodle-plugin-ci/composer.json)
+          echo "moodle-plugin-ci $version"
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci "$version"
+          echo $(cd ci/bin; pwd) >> $GITHUB_PATH
+          echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
+          sudo locale-gen en_AU.UTF-8
+          echo "NVM_DIR=$HOME/.nvm" >> $GITHUB_ENV
+
+      - name: local_berufsbildung hinzufuegen
+        if: inputs.requires-berufsbildung
+        run: moodle-plugin-ci add-plugin --clone "$GITHUB_WORKSPACE/dependencies/berufsbildung"
+
+      - name: Moodle installieren
+        id: install
+        run: moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
+        env:
+          DB: mariadb
+          MOODLE_BRANCH: MOODLE_503_STABLE
+
+      - name: PHP-Syntax
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci phplint
+
+      # Nur zur Information.
+      - name: Mess Detector
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        continue-on-error: true
+        run: moodle-plugin-ci phpmd
+
+      - name: Code Checker
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci codechecker --max-warnings 0
+
+      - name: PHPDoc Checker
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci phpdoc --max-warnings 0
+
+      - name: Plugin-Struktur pruefen
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci validate
+
+      - name: Upgrade-Savepoints pruefen
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci savepoints
+
+      - name: Mustache-Vorlagen
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci mustache
+
+      # Prueft, dass amd/build zu amd/src passt, und lintet das JavaScript.
+      - name: Grunt
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci grunt --max-lint-warnings 0
+
+      # Erzeugt amd/build neu und legt es als Artefakt ab, auch wenn der
+      # Schritt davor scheitert: So laesst sich ein fehlender oder veralteter
+      # Build ohne lokale Node-Umgebung herunterladen und committen. Erst nach
+      # dem Grunt-Schritt, denn der prueft den Stand im Repository und darf
+      # den frisch erzeugten nicht zu sehen bekommen.
+      - name: AMD-Build erzeugen
+        id: amdbuild
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && hashFiles('plugin/amd/src/**') != '' }}
+        working-directory: moodle
+        env:
+          VERZEICHNIS: ${{ steps.plugin.outputs.verzeichnis }}
+        run: |
+          set -e
+          source "$NVM_DIR/nvm.sh"
+          nvm use
+          cd "public/$VERZEICHNIS"
+          npx grunt amd
+
+      - name: AMD-Build als Artefakt ablegen
+        if: ${{ !cancelled() && steps.amdbuild.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: amd-build
+          path: moodle/public/${{ steps.plugin.outputs.verzeichnis }}/amd/build
+          if-no-files-found: error
+
+      - name: PHPUnit
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci phpunit --fail-on-warning
+
+      # --dump gibt bei einem Fehler das ganze HTML der Seite aus; Behat
+      # selbst zeigt nur den Anfang.
+      - name: Behat
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: moodle-plugin-ci behat --profile chrome --dump
+
+  # Veroeffentlicht nach gruener CI auf main ein GitHub-Release mit dem
+  # installierbaren ZIP, sobald es zu $plugin->release in version.php noch
+  # keines gibt. Ein gewoehnlicher Push genuegt, der Tag v<release> entsteht
+  # dabei auf dem gepushten Stand. Verglichen wird mit den bestehenden
+  # Releases, nicht mit dem Stand vor dem Push: War die CI beim Push mit der
+  # neuen Version rot, holt der naechste gruene Push das Release nach. Von
+  # Hand gestartet (workflow_dispatch auf main) ebenso.
+  release:
+    name: Release
+    needs: test
+    if: inputs.release && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Version aus version.php lesen
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          lies_release() { sed -n "s/^\$plugin->release *= *'\(.*\)';.*/\1/p"; }
+          kein_release() { echo "$1"; echo "neu=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          komponente=$(sed -n "s/^\$plugin->component *= *'\(.*\)';.*/\1/p" version.php)
+          release=$(lies_release < version.php)
+          maturity=$(sed -n "s/^\$plugin->maturity *= *\(MATURITY_[A-Z]*\);.*/\1/p" version.php)
+          if [ -z "$komponente" ] || [ -z "$release" ] || [ -z "$maturity" ]; then
+            echo "::error::\$plugin->component, \$plugin->release oder \$plugin->maturity nicht gefunden."
+            exit 1
+          fi
+          tag="v$release"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            kein_release "Release $tag gibt es schon, nichts zu tun."
+          fi
+          echo "neu=true" >> "$GITHUB_OUTPUT"
+          echo "komponente=$komponente" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "maturity=$maturity" >> "$GITHUB_OUTPUT"
+
+      - name: Release-Notizen aus dem CHANGELOG
+        if: steps.version.outputs.neu == 'true'
+        env:
+          RELEASE: ${{ steps.version.outputs.release }}
+        run: |
+          set -euo pipefail
+          # Abschnitt "## [<release>] — <datum>" bis zur naechsten Version.
+          awk -v kopf="## [$RELEASE]" '
+            index($0, kopf) == 1 { drin = 1; next }
+            drin && /^## \[/ { exit }
+            drin { print }
+          ' CHANGELOG.md > notizen.md
+          if ! grep -q '[^[:space:]]' notizen.md; then
+            echo "::error::CHANGELOG.md hat keinen Abschnitt fuer $RELEASE."
+            exit 1
+          fi
+
+      - name: ZIP bauen
+        if: steps.version.outputs.neu == 'true'
+        env:
+          KOMPONENTE: ${{ steps.version.outputs.komponente }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Der Ordner im Archiv heisst wie das Plugin ohne Typ (local_uekkn
+          # -> uekkn/), damit sich das ZIP direkt ueber die Moodle-Plugin-
+          # Installation einspielen laesst. export-ignore aus .gitattributes
+          # greift hier.
+          git archive --format=zip --prefix="${KOMPONENTE#*_}/" \
+            -o "${KOMPONENTE}-${TAG}.zip" HEAD
+          unzip -l "${KOMPONENTE}-${TAG}.zip"
+
+      - name: Release veroeffentlichen
+        if: steps.version.outputs.neu == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KOMPONENTE: ${{ steps.version.outputs.komponente }}
+          TAG: ${{ steps.version.outputs.tag }}
+          MATURITY: ${{ steps.version.outputs.maturity }}
+        run: |
+          set -euo pipefail
+          # Alpha, Beta und RC erscheinen als Vorabversion.
+          releaseargs=()
+          if [ "$MATURITY" != "MATURITY_STABLE" ]; then
+            releaseargs+=(--prerelease)
+          fi
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "$KOMPONENTE $TAG" \
+            --notes-file notizen.md \
+            "${releaseargs[@]}" \
+            "${KOMPONENTE}-${TAG}.zip"
