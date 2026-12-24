@@ -25,6 +25,10 @@ on:
         description: 'local_berufsbildung (Stand main) vor der Installation hinzufuegen.'
         type: boolean
         default: false
+      requires-block:
+        description: 'block_berufsbildung (Stand main) dazu installieren, fuer Behat-Szenarien auf dem Dashboard.'
+        type: boolean
+        default: false
       release:
         description: 'Nach gruener CI auf main ein GitHub-Release mit dem ZIP veroeffentlichen.'
         type: boolean
@@ -82,6 +86,15 @@ jobs:
           path: dependencies/berufsbildung
           persist-credentials: false
 
+      - name: block_berufsbildung auschecken
+        if: inputs.requires-block
+        uses: actions/checkout@v7
+        with:
+          repository: moodle-berufsbildung/moodle-block_berufsbildung
+          ref: main
+          path: dependencies/block_berufsbildung
+          persist-credentials: false
+
       # Die Version von moodle-plugin-ci steht in moodle-plugin-ci/composer.json
       # dieses Repositorys; Dependabot fuehrt sie dort nach.
       - name: Version von moodle-plugin-ci holen
@@ -118,6 +131,10 @@ jobs:
       - name: local_berufsbildung hinzufuegen
         if: inputs.requires-berufsbildung
         run: moodle-plugin-ci add-plugin --clone "$GITHUB_WORKSPACE/dependencies/berufsbildung"
+
+      - name: block_berufsbildung hinzufuegen
+        if: inputs.requires-block
+        run: moodle-plugin-ci add-plugin --clone "$GITHUB_WORKSPACE/dependencies/block_berufsbildung"
 
       - name: Moodle installieren
         id: install
@@ -286,6 +303,18 @@ jobs:
           releaseargs=()
           if [ "$MATURITY" != "MATURITY_STABLE" ]; then
             releaseargs+=(--prerelease)
+          else
+            # "Latest" gilt fuer die hoechste Version, nicht fuer die zuletzt
+            # fertig gewordene: Laufen zwei Versionen kurz nacheinander durch
+            # die CI, kann die aeltere spaeter fertig sein.
+            stabile=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')
+            hoechste=$(printf '%s\n' "$stabile" "$TAG" | sort -V | tail -n 1)
+            if [ "$hoechste" = "$TAG" ]; then
+              releaseargs+=(--latest)
+            else
+              echo "$hoechste ist neuer als $TAG und bleibt das neueste Release."
+              releaseargs+=(--latest=false)
+            fi
           fi
           gh release create "$TAG" \
             --target "$GITHUB_SHA" \
